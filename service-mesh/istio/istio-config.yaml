@@ -1,0 +1,57 @@
+# Istio Service Mesh Configuration
+# mTLS enforcement, traffic management, observability
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: kbc-sre-istio
+  namespace: istio-system
+spec:
+  profile: production
+  meshConfig:
+    accessLogFile: /dev/stdout
+    accessLogFormat: |
+      [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%"
+      %RESPONSE_CODE% %RESPONSE_FLAGS% %BYTES_RECEIVED% %BYTES_SENT%
+      %DURATION% %RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%
+    enableTracing: true
+    defaultConfig:
+      holdApplicationUntilProxyStarts: true
+      proxyMetadata:
+        ISTIO_META_DNS_CAPTURE: "true"
+        ISTIO_META_DNS_AUTO_ALLOCATE: "true"
+    outboundTrafficPolicy:
+      mode: REGISTRY_ONLY
+  components:
+    pilot:
+      k8s:
+        resources:
+          requests: { cpu: 500m, memory: 512Mi }
+          limits: { cpu: 1000m, memory: 1Gi }
+        hpaSpec:
+          minReplicas: 2
+          maxReplicas: 5
+    ingressGateways:
+      - name: istio-ingressgateway
+        enabled: true
+        k8s:
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+          hpaSpec:
+            minReplicas: 2
+            maxReplicas: 10
+  values:
+    global:
+      proxy:
+        resources:
+          requests: { cpu: 100m, memory: 128Mi }
+          limits: { cpu: 500m, memory: 512Mi }
+---
+# Strict mTLS for entire mesh
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT

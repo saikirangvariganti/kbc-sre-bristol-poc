@@ -1,0 +1,49 @@
+# Cosign Image Signing and Verification Policy
+# Enforces signed images in production namespaces
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: require-signed-images
+spec:
+  images:
+    - glob: "gcr.io/kbc-sre-project/**"
+    - glob: "kbcsre.azurecr.io/**"
+  authorities:
+    - keyless:
+        url: https://fulcio.sigstore.dev
+        identities:
+          - issuer: https://token.actions.githubusercontent.com
+            subject: "https://github.com/saikirangvariganti/kbc-sre-bristol-poc/.github/workflows/*"
+      ctlog:
+        url: https://rekor.sigstore.dev
+  policy:
+    type: cue
+    data: |
+      predicateType: "cosign.sigstore.dev/attestation/v1"
+      predicate: {
+        Data: =~"^\\{.*\"passed\":true.*\\}$"
+      }
+---
+# Admission controller to enforce policy
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: image-policy-webhook
+webhooks:
+  - name: image-policy.kbc-sre.io
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchLabels:
+        enforce-image-policy: "true"
+    clientConfig:
+      service:
+        name: policy-controller
+        namespace: cosign-system
+        path: /validate
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions: ["v1"]

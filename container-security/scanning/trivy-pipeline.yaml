@@ -1,0 +1,76 @@
+# Trivy Container Security Scanning Pipeline
+# Integrated into CI/CD — blocks deployment on critical/high CVEs
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: trivy-image-scan
+  namespace: security
+spec:
+  template:
+    spec:
+      serviceAccountName: trivy-scanner
+      containers:
+        - name: trivy
+          image: aquasec/trivy:0.50.0
+          args:
+            - image
+            - --severity=CRITICAL,HIGH
+            - --exit-code=1
+            - --format=json
+            - --output=/reports/scan-report.json
+            - --ignore-unfixed
+            - --vuln-type=os,library
+            - $(IMAGE_REF)
+          env:
+            - name: IMAGE_REF
+              valueFrom:
+                configMapKeyRef:
+                  name: scan-config
+                  key: image-ref
+            - name: TRIVY_DB_REPOSITORY
+              value: "ghcr.io/aquasecurity/trivy-db"
+          volumeMounts:
+            - name: reports
+              mountPath: /reports
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+      volumes:
+        - name: reports
+          emptyDir: {}
+      restartPolicy: Never
+  backoffLimit: 2
+---
+# CronJob for periodic registry scanning
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: registry-scan
+  namespace: security
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: trivy-scanner
+          containers:
+            - name: trivy-registry
+              image: aquasec/trivy:0.50.0
+              args:
+                - image
+                - --severity=CRITICAL,HIGH,MEDIUM
+                - --format=template
+                - --template=@/templates/slack.tpl
+                - --output=/reports/registry-report.txt
+                - $(REGISTRY_PREFIX)
+              env:
+                - name: REGISTRY_PREFIX
+                  value: "gcr.io/kbc-sre-project"
+              volumeMounts:
+                - name: reports
+                  mountPath: /reports
+          volumes:
+            - name: reports
+              emptyDir: {}
+          restartPolicy: OnFailure

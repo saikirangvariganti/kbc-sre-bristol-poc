@@ -1,0 +1,47 @@
+# SLO Definitions for KBC SRE Platform
+# Service Level Objectives with error budget policies
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: slo-definitions
+  namespace: monitoring
+data:
+  slos.yaml: |
+    slos:
+      - service: api-gateway
+        slo_name: "API Gateway Availability"
+        sli_type: availability
+        target: 0.9995  # 99.95%
+        window: 30d
+        error_budget_policy:
+          fast_burn_threshold: 14.4
+          slow_burn_threshold: 6.0
+          budget_exhausted_action: freeze_releases
+          budget_low_threshold: 0.25
+
+      - service: payment-service
+        slo_name: "Payment Service Latency"
+        sli_type: latency
+        target: 0.999  # 99.9% under 500ms
+        window: 30d
+        latency_threshold_ms: 500
+        error_budget_policy:
+          fast_burn_threshold: 14.4
+          slow_burn_threshold: 6.0
+          budget_exhausted_action: freeze_releases
+
+      - service: user-service
+        slo_name: "User Service Availability"
+        sli_type: availability
+        target: 0.999  # 99.9%
+        window: 30d
+        error_budget_policy:
+          fast_burn_threshold: 14.4
+          slow_burn_threshold: 6.0
+
+      - service: data-pipeline
+        slo_name: "Data Pipeline Freshness"
+        sli_type: freshness
+        target: 0.995  # 99.5% within 5 minutes
+        window: 30d
+        freshness_threshold_seconds: 300

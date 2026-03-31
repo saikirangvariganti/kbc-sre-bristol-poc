@@ -1,0 +1,105 @@
+# SRE Error Budget Prometheus Rules
+# SLI/SLO definitions, error budget burn-rate alerting
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sre-error-budgets
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: sre-rules
+spec:
+  groups:
+    # SLI Recording Rules
+    - name: sli-recording-rules
+      interval: 30s
+      rules:
+        # Availability SLI — ratio of successful requests
+        - record: sli:availability:ratio_rate5m
+          expr: |
+            sum(rate(http_requests_total{code!~"5.."}[5m])) by (service)
+            /
+            sum(rate(http_requests_total[5m])) by (service)
+
+        - record: sli:availability:ratio_rate1h
+          expr: |
+            sum(rate(http_requests_total{code!~"5.."}[1h])) by (service)
+            /
+            sum(rate(http_requests_total[1h])) by (service)
+
+        - record: sli:availability:ratio_rate1d
+          expr: |
+            sum(rate(http_requests_total{code!~"5.."}[1d])) by (service)
+            /
+            sum(rate(http_requests_total[1d])) by (service)
+
+        # Latency SLI — ratio of requests under 500ms
+        - record: sli:latency:ratio_rate5m
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{le="0.5"}[5m])) by (service)
+            /
+            sum(rate(http_request_duration_seconds_count[5m])) by (service)
+
+        # Error budget remaining (30-day window, 99.95% SLO)
+        - record: sli:error_budget:remaining
+          expr: |
+            1 - (
+              (1 - sli:availability:ratio_rate1d) / (1 - 0.9995)
+            )
+
+    # Error Budget Burn-Rate Alerts
+    - name: sre-burn-rate-alerts
+      rules:
+        # Fast burn — 1h window, 14.4x burn rate (exhausts budget in 5 days)
+        - alert: ErrorBudgetFastBurn
+          expr: |
+            (1 - sli:availability:ratio_rate1h) > (14.4 * (1 - 0.9995))
+          for: 2m
+          labels:
+            severity: critical
+            team: sre
+          annotations:
+            summary: "Fast error budget burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} is burning error budget at >14.4x rate.
+              At this rate, the monthly budget will be exhausted in ~5 days.
+              Current 1h error rate: {{ $value | humanizePercentage }}
+
+        # Slow burn — 6h window, 6x burn rate
+        - alert: ErrorBudgetSlowBurn
+          expr: |
+            (1 - avg_over_time(sli:availability:ratio_rate1h[6h])) > (6 * (1 - 0.9995))
+          for: 5m
+          labels:
+            severity: warning
+            team: sre
+          annotations:
+            summary: "Slow error budget burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} is burning error budget at >6x rate over 6h.
+              Current 6h error rate: {{ $value | humanizePercentage }}
+
+        # Budget exhaustion warning — <25% remaining
+        - alert: ErrorBudgetLow
+          expr: sli:error_budget:remaining < 0.25
+          for: 10m
+          labels:
+            severity: warning
+            team: sre
+          annotations:
+            summary: "Error budget low for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} has {{ $value | humanizePercentage }} error budget remaining.
+
+        # Budget exhausted
+        - alert: ErrorBudgetExhausted
+          expr: sli:error_budget:remaining <= 0
+          for: 5m
+          labels:
+            severity: critical
+            team: sre
+          annotations:
+            summary: "Error budget exhausted for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} has exhausted its error budget.
+              Feature releases MUST be frozen until budget recovers.

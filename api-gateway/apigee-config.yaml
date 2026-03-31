@@ -1,0 +1,84 @@
+# Apigee API Gateway Configuration
+# Rate limiting, authentication, API routing
+apiVersion: apigee.cloud.google.com/v1alpha1
+kind: APIProduct
+metadata:
+  name: kbc-sre-api-product
+spec:
+  displayName: "KBC SRE Platform APIs"
+  description: "Multi-cloud SRE platform API product"
+  approvalType: auto
+  attributes:
+    - name: access
+      value: public
+  environments:
+    - production
+    - staging
+  proxies:
+    - kbc-sre-proxy
+  quota: "1000"
+  quotaInterval: "1"
+  quotaTimeUnit: minute
+  scopes:
+    - read
+    - write
+    - admin
+---
+apiVersion: apigee.cloud.google.com/v1alpha1
+kind: APIProxy
+metadata:
+  name: kbc-sre-proxy
+spec:
+  displayName: "KBC SRE Gateway Proxy"
+  basePath: /api/v1
+  targets:
+    - name: sre-backend
+      url: https://api.internal.kbc-sre.com
+  policies:
+    # Spike arrest — protect backend from traffic spikes
+    - name: SpikeArrest
+      type: SpikeArrest
+      config:
+        rate: 100ps  # 100 per second
+        identifier:
+          ref: request.header.x-api-key
+    # OAuth2 verification
+    - name: VerifyOAuth
+      type: OAuthV2
+      config:
+        operation: VerifyAccessToken
+        scope: read write
+    # Response caching
+    - name: ResponseCache
+      type: ResponseCache
+      config:
+        cacheLookupTimeoutInSeconds: 30
+        expirySettings:
+          timeOfDay:
+            value: "23:59:00"
+          expiryDate:
+            value: "12-31-2026"
+    # CORS policy
+    - name: CORS
+      type: AssignMessage
+      config:
+        headers:
+          - name: Access-Control-Allow-Origin
+            value: "*"
+          - name: Access-Control-Allow-Methods
+            value: "GET, POST, PUT, DELETE, OPTIONS"
+          - name: Access-Control-Allow-Headers
+            value: "Authorization, Content-Type, x-api-key"
+  flows:
+    - name: HealthCheck
+      path: /health
+      methods: ["GET"]
+      policies: []
+    - name: SREMetrics
+      path: /metrics/**
+      methods: ["GET"]
+      policies: ["VerifyOAuth", "SpikeArrest"]
+    - name: CostReports
+      path: /cost/**
+      methods: ["GET", "POST"]
+      policies: ["VerifyOAuth", "SpikeArrest", "ResponseCache"]

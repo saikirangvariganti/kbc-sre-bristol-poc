@@ -1,0 +1,104 @@
+# Falco Runtime Security — DaemonSet
+# Detects anomalous container behavior at runtime
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: falco
+  namespace: security
+  labels:
+    app: falco
+    component: runtime-security
+spec:
+  selector:
+    matchLabels:
+      app: falco
+  template:
+    metadata:
+      labels:
+        app: falco
+    spec:
+      serviceAccountName: falco
+      hostNetwork: true
+      hostPID: true
+      tolerations:
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+      containers:
+        - name: falco
+          image: falcosecurity/falco:0.37.1
+          securityContext:
+            privileged: true
+          args:
+            - /usr/bin/falco
+            - --cri=/run/containerd/containerd.sock
+            - -K=/var/run/secrets/kubernetes.io/serviceaccount/token
+            - -k=https://kubernetes.default
+            - --k8s-node=$(FALCO_K8S_NODE_NAME)
+          env:
+            - name: FALCO_K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: containerd-socket
+              mountPath: /run/containerd/containerd.sock
+              readOnly: true
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: dev
+              mountPath: /host/dev
+              readOnly: true
+            - name: falco-rules
+              mountPath: /etc/falco/rules.d
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+      volumes:
+        - name: containerd-socket
+          hostPath: { path: /run/containerd/containerd.sock }
+        - name: proc
+          hostPath: { path: /proc }
+        - name: dev
+          hostPath: { path: /dev }
+        - name: falco-rules
+          configMap:
+            name: falco-custom-rules
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: falco-custom-rules
+  namespace: security
+data:
+  kbc-sre-rules.yaml: |
+    - rule: Unexpected Outbound Connection
+      desc: Detect outbound connections from non-proxy containers
+      condition: >
+        outbound and not (
+          fd.name contains "istio" or
+          k8s.pod.label.app = "istio-proxy"
+        )
+      output: >
+        Unexpected outbound connection (command=%proc.cmdline connection=%fd.name
+        container=%container.name pod=%k8s.pod.name namespace=%k8s.ns.name)
+      priority: WARNING
+
+    - rule: Crypto Mining Detection
+      desc: Detect potential crypto mining processes
+      condition: >
+        spawned_process and proc.name in (xmrig, minerd, minergate, cpuminer)
+      output: >
+        Crypto mining detected (command=%proc.cmdline container=%container.name
+        pod=%k8s.pod.name)
+      priority: CRITICAL
+
+    - rule: Privileged Container Started
+      desc: Alert when privileged container starts outside security namespace
+      condition: >
+        container and container.privileged=true and
+        not k8s.ns.name in (security, istio-system, kube-system)
+      output: >
+        Privileged container started (container=%container.name pod=%k8s.pod.name
+        namespace=%k8s.ns.name image=%container.image.repository)
+      priority: ERROR
